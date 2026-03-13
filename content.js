@@ -118,7 +118,7 @@ function tryClickSkipButton(node) {
 function waitForStableTextAndInsertCopyButton(messageContainer) {
     if (!messageContainer) return;
     const checkInterval = setInterval(() => {
-        const thumbsDownButton = messageContainer.querySelector('button[iconname="thumb_down"]');
+        const thumbsDownButton = messageContainer.querySelector('button[aria-label="Bad response"], button.response-feedback-button');
         if (thumbsDownButton) {
             clearInterval(checkInterval);
             const responseElement = messageContainer.querySelector('.model-prompt-container');
@@ -225,8 +225,12 @@ function createAIStudioCopyButton(messageContainer) {
             let responseContent = '';
             if (responseElement) {
                 const clonedElement = responseElement.cloneNode(true);
+
                 removeElementsWithClassContaining(clonedElement, 'code-block-decoration');
                 removeElementsWithClassContaining(clonedElement, 'mat-expansion-panel-header');
+                removeElementsWithClassContaining(clonedElement, 'author-label');
+                removeElementsWithClassContaining(clonedElement, 'timestamp');
+
                 const generatedLabel = clonedElement.querySelector('span.name');
                 if (generatedLabel && /^(Generated|generates)/i.test(generatedLabel.innerText)) {
                     generatedLabel.remove();
