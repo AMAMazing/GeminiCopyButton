@@ -1,12 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Gemini Copy button",
-  "version": "5.3.0",
+  "version": "5.4.0",
   "description": "Adds a custom copy button to Google's AI Studio and Gemini responses, and sets a static input placeholder for AI studio too!.",
   "permissions": [],
-  "action": {
-    "default_icon": "icon.png"
-  },
   "content_scripts": [
     {
       "matches": [

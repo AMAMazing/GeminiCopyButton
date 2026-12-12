@@ -1,32 +1,65 @@
 // content.js
 
-//  Placeholder Text Logic (Unchanged)
+const HOSTNAME = window.location.hostname;
+const IS_AI_STUDIO = HOSTNAME.includes('aistudio.google.com');
+const IS_GEMINI = HOSTNAME.includes('gemini.google.com');
+
+// Placeholder Text Logic
 const DESIRED_PLACEHOLDER_TEXT = "Type something";
 let textareaSpecificObserver = null;
+let observedTextarea = null;
 let rollingPlaceholderSpecificObserver = null;
+let observedRollingPlaceholder = null;
 
 function disconnectSpecificObservers() {
     if (textareaSpecificObserver) {
         textareaSpecificObserver.disconnect();
         textareaSpecificObserver = null;
+        observedTextarea = null;
     }
     if (rollingPlaceholderSpecificObserver) {
         rollingPlaceholderSpecificObserver.disconnect();
         rollingPlaceholderSpecificObserver = null;
+        observedRollingPlaceholder = null;
     }
 }
 
+function findPromptTextarea() {
+    const candidates = document.querySelectorAll([
+        'textarea.textarea.gmat-body-medium',
+        'textarea[placeholder*="example prompt" i]',
+        'textarea[aria-label*="example prompt" i]',
+        'ms-prompt-box textarea',
+        'ms-prompt-input-wrapper textarea',
+        'ms-autosize-textarea textarea[aria-label*="prompt" i]',
+        'ms-autosize-textarea textarea[placeholder*="Start typing" i]'
+    ].join(', '));
+
+    for (const candidate of candidates) {
+        const ariaLabel = (candidate.getAttribute('aria-label') || '').toLowerCase();
+        if (ariaLabel.includes('system instruction')) continue;
+        return candidate;
+    }
+    return null;
+}
+
 function ensureStaticInputPlaceholder() {
-    const textarea = document.querySelector('textarea.textarea.gmat-body-medium, textarea[placeholder*="example prompt"], textarea[aria-label*="example prompt"]');
+    if (!IS_AI_STUDIO) return;
+
+    const textarea = findPromptTextarea();
     if (textarea) {
         if (textarea.placeholder !== DESIRED_PLACEHOLDER_TEXT) {
             textarea.placeholder = DESIRED_PLACEHOLDER_TEXT;
         }
         const currentAriaLabel = textarea.getAttribute('aria-label');
-        if (currentAriaLabel && currentAriaLabel.includes("example prompt") && currentAriaLabel !== DESIRED_PLACEHOLDER_TEXT) {
+        if (currentAriaLabel && /example prompt|start typing/i.test(currentAriaLabel) && currentAriaLabel !== DESIRED_PLACEHOLDER_TEXT) {
             textarea.setAttribute('aria-label', DESIRED_PLACEHOLDER_TEXT);
         }
-        if (!textareaSpecificObserver) {
+        if (textarea !== observedTextarea) {
+            if (textareaSpecificObserver) {
+                textareaSpecificObserver.disconnect();
+            }
+            observedTextarea = textarea;
             textareaSpecificObserver = new MutationObserver(mutations => {
                 mutations.forEach(mutation => {
                     if (mutation.type === 'attributes') {
@@ -35,7 +68,7 @@ function ensureStaticInputPlaceholder() {
                         }
                         if (mutation.attributeName === 'aria-label') {
                             const newAriaLabel = textarea.getAttribute('aria-label');
-                            if (newAriaLabel && newAriaLabel.includes("example prompt") && newAriaLabel !== DESIRED_PLACEHOLDER_TEXT) {
+                            if (newAriaLabel && /example prompt|start typing/i.test(newAriaLabel) && newAriaLabel !== DESIRED_PLACEHOLDER_TEXT) {
                                 textarea.setAttribute('aria-label', DESIRED_PLACEHOLDER_TEXT);
                             }
                         }
@@ -44,10 +77,12 @@ function ensureStaticInputPlaceholder() {
             });
             textareaSpecificObserver.observe(textarea, { attributes: true });
         }
-    } else {
-        if (textareaSpecificObserver) textareaSpecificObserver.disconnect();
+    } else if (textareaSpecificObserver) {
+        textareaSpecificObserver.disconnect();
         textareaSpecificObserver = null;
+        observedTextarea = null;
     }
+
     const rollingPlaceholder = document.querySelector('ms-input-rolling-placeholder');
     if (rollingPlaceholder) {
         if (rollingPlaceholder.textContent.trim() !== DESIRED_PLACEHOLDER_TEXT) {
@@ -56,7 +91,11 @@ function ensureStaticInputPlaceholder() {
             }
             rollingPlaceholder.textContent = DESIRED_PLACEHOLDER_TEXT;
         }
-        if (!rollingPlaceholderSpecificObserver) {
+        if (rollingPlaceholder !== observedRollingPlaceholder) {
+            if (rollingPlaceholderSpecificObserver) {
+                rollingPlaceholderSpecificObserver.disconnect();
+            }
+            observedRollingPlaceholder = rollingPlaceholder;
             rollingPlaceholderSpecificObserver = new MutationObserver(() => {
                 if (rollingPlaceholder.textContent.trim() !== DESIRED_PLACEHOLDER_TEXT) {
                     while (rollingPlaceholder.firstChild) {
@@ -68,11 +107,14 @@ function ensureStaticInputPlaceholder() {
             rollingPlaceholderSpecificObserver.observe(rollingPlaceholder, { childList: true, characterData: true, subtree: true });
         }
     } else {
-        if (rollingPlaceholderSpecificObserver) rollingPlaceholderSpecificObserver.disconnect();
-        rollingPlaceholderSpecificObserver = null;
-        const placeholderOverlayDiv = document.querySelector('div.placeholder-overlay[slot="autosize-textarea"]');
+        if (rollingPlaceholderSpecificObserver) {
+            rollingPlaceholderSpecificObserver.disconnect();
+            rollingPlaceholderSpecificObserver = null;
+            observedRollingPlaceholder = null;
+        }
+        const placeholderOverlayDiv = document.querySelector('div.placeholder-overlay[slot="autosize-textarea"], div.placeholder-overlay');
         if (placeholderOverlayDiv && !placeholderOverlayDiv.querySelector('ms-input-rolling-placeholder')) {
-             if (placeholderOverlayDiv.textContent.trim() !== DESIRED_PLACEHOLDER_TEXT) {
+            if (placeholderOverlayDiv.textContent.trim() !== DESIRED_PLACEHOLDER_TEXT) {
                 while (placeholderOverlayDiv.firstChild) {
                     placeholderOverlayDiv.removeChild(placeholderOverlayDiv.firstChild);
                 }
@@ -91,7 +133,6 @@ function removeElementsWithClassContaining(container, classSubstring) {
                 element.remove();
             }
         } else if (element.classList) {
-            // Handle cases where className might not be a string
             const classArray = Array.from(element.classList);
             if (classArray.some(className => className.includes(classSubstring))) {
                 element.remove();
@@ -100,93 +141,332 @@ function removeElementsWithClassContaining(container, classSubstring) {
     });
 }
 
-// --- UPDATED --- Auto Skip Button Function is now simpler
+// Auto Skip Button Function
 function tryClickSkipButton(node) {
-    // Looks for the skip button within the newly added node.
-    // This is more efficient than searching the whole document every time.
-    const skipButton = node.querySelector('button[data-test-id="skip-button"]');
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+    const skipButton = node.matches('button[data-test-id="skip-button"]')
+        ? node
+        : node.querySelector('button[data-test-id="skip-button"]');
     if (skipButton) {
         console.log("AI Studio Skip button found, clicking now.");
         skipButton.click();
-        return true; // Indicate that we found and clicked it
+        return true;
     }
-    return false; // Indicate it wasn't found
+    return false;
 }
 
+// AI Studio Selectors & Helpers (supports both new and legacy AI Studio UI)
+const AI_STUDIO_MODEL_TURN_SELECTOR = [
+    'ms-chat-turn',
+    '.chat-turn-container.model',
+    '[data-turn-role="Model"]',
+    '.model-prompt-container'
+].join(', ');
 
-// AI Studio Functions (Unchanged)
-function waitForStableTextAndInsertCopyButton(messageContainer) {
-    if (!messageContainer) return;
-    const checkInterval = setInterval(() => {
-        const thumbsDownButton = messageContainer.querySelector('button[aria-label="Bad response"], button.response-feedback-button');
-        if (thumbsDownButton) {
-            clearInterval(checkInterval);
-            const responseElement = messageContainer.querySelector('.model-prompt-container');
-            if (!responseElement) {
-                createAIStudioCopyButton(messageContainer);
-                return;
-            }
-            let lastText = responseElement.innerText.trim();
-            let stabilityTimeout = 500;
-            let stabilityTimer = setTimeout(() => {
-                if (responseElement.innerText.trim() === lastText) {
-                    clearInterval(textChangeInterval);
-                    createAIStudioCopyButton(messageContainer);
-                }
-            }, stabilityTimeout);
-            const textChangeInterval = setInterval(() => {
-                let currentText = responseElement.innerText.trim();
-                if (currentText !== lastText) {
-                    lastText = currentText;
-                    clearTimeout(stabilityTimer);
-                    stabilityTimer = setTimeout(() => {
-                        if (responseElement.innerText.trim() === lastText) {
-                            clearInterval(textChangeInterval);
-                            createAIStudioCopyButton(messageContainer);
-                        }
-                    }, stabilityTimeout);
-                }
-            }, 500);
+const AI_STUDIO_BAD_RESPONSE_SELECTOR = [
+    'button[aria-label="Bad response"]',
+    'button[aria-label*="Bad response" i]',
+    'button[aria-label*="Dislike" i]',
+    'button[iconname="thumb_down"]',
+    'button[name="thumbs-down"]',
+    'ms-thumb-down-button button'
+].join(', ');
+
+const AI_STUDIO_FEEDBACK_BUTTON_SELECTOR = [
+    AI_STUDIO_BAD_RESPONSE_SELECTOR,
+    'button[aria-label="Good response"]',
+    'button[aria-label*="Good response" i]',
+    'button[aria-label*="Like" i]',
+    'button[iconname="thumb_up"]',
+    'button[name="thumbs-up"]',
+    'ms-thumb-up-button button',
+    'button.response-feedback-button',
+    'button[aria-label="More options"]',
+    'button[aria-label="Open options"]',
+    'button[aria-label*="Rerun" i]'
+].join(', ');
+
+const AI_STUDIO_FOOTER_SELECTOR = [
+    'div.turn-footer',
+    '.turn-footer',
+    '.turn-actions',
+    '.actions-container',
+    '.response-actions',
+    '.model-turn-footer',
+    'ms-chat-turn-options'
+].join(', ');
+
+const aiStudioTurnStates = new WeakMap();
+
+function isUserTurnElement(element) {
+    if (!element) return false;
+    if (element.matches('[data-turn-role="User"], .chat-turn-container.user, .user-prompt-container')) {
+        return true;
+    }
+    return Boolean(element.querySelector('[data-turn-role="User"], .chat-turn-container.user, .user-prompt-container'));
+}
+
+function isModelTurnElement(element) {
+    if (!element || isUserTurnElement(element)) return false;
+    if (element.matches('[data-turn-role="Model"], .chat-turn-container.model, .model-prompt-container')) {
+        return true;
+    }
+    return Boolean(element.querySelector(
+        '[data-turn-role="Model"], .chat-turn-container.model, .model-prompt-container, ' + AI_STUDIO_BAD_RESPONSE_SELECTOR
+    ));
+}
+
+function getCanonicalAIStudioTurn(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return null;
+
+    const chatTurn = node.closest('ms-chat-turn');
+    if (chatTurn) {
+        return isModelTurnElement(chatTurn) ? chatTurn : null;
+    }
+
+    const modelContainer = node.closest('.chat-turn-container.model, [data-turn-role="Model"]');
+    if (modelContainer) {
+        return modelContainer;
+    }
+
+    const legacyContainer = node.closest('.model-prompt-container');
+    if (legacyContainer) {
+        return legacyContainer.parentElement || legacyContainer;
+    }
+
+    const feedbackButton = node.matches(AI_STUDIO_FEEDBACK_BUTTON_SELECTOR)
+        ? node
+        : node.querySelector(AI_STUDIO_FEEDBACK_BUTTON_SELECTOR);
+    if (feedbackButton) {
+        const fallbackTurn = feedbackButton.closest('ms-chat-turn, .chat-turn-container, [data-turn-role], [class*="chat-turn"]');
+        if (fallbackTurn && !isUserTurnElement(fallbackTurn)) {
+            return fallbackTurn;
         }
-    }, 300);
+    }
+
+    return null;
 }
 
-function createAIStudioCopyButton(messageContainer) {
-    const footerContainer = messageContainer.querySelector('div.turn-footer.ng-star-inserted');
-    const imageElement = messageContainer.querySelector('.image-container img, img.decoded-image, img[src^="blob:"]');
+function findAIStudioFooterAndAnchor(turnContainer) {
+    const feedbackButton =
+        turnContainer.querySelector(AI_STUDIO_BAD_RESPONSE_SELECTOR) ||
+        turnContainer.querySelector(AI_STUDIO_FEEDBACK_BUTTON_SELECTOR);
+
+    let footerContainer = turnContainer.querySelector(AI_STUDIO_FOOTER_SELECTOR);
+
+    if (!footerContainer && feedbackButton) {
+        footerContainer = feedbackButton.closest(
+            '.turn-footer, .turn-actions, .actions-container, .actions, [class*="footer"], [class*="action"], [class*="toolbar"]'
+        ) || feedbackButton.parentElement;
+    }
 
     if (!footerContainer) {
-        console.warn("AI Studio Copy Button: Could not find footer container.");
+        return null;
+    }
+
+    // If a feedback button lives inside the footer, find its direct sibling anchor so our button sits right next to Like/Dislike
+    let anchor = null;
+    if (feedbackButton && footerContainer.contains(feedbackButton)) {
+        let current = feedbackButton;
+        while (
+            current.parentElement &&
+            current.parentElement !== footerContainer &&
+            current.parentElement.children.length === 1
+        ) {
+            current = current.parentElement;
+        }
+        anchor = current;
+    }
+
+    return { footerContainer, anchor };
+}
+
+function findAIStudioImage(turnContainer) {
+    const candidates = turnContainer.querySelectorAll([
+        '.image-container img',
+        'ms-image-chunk img',
+        'ms-media-chunk img',
+        'img.decoded-image',
+        '.turn-content img[src^="blob:"]',
+        '.turn-content img[src^="data:image/"]',
+        '.model-prompt-container img[src^="blob:"]',
+        '.model-prompt-container img[src^="data:image/"]'
+    ].join(', '));
+
+    for (const img of candidates) {
+        if (img.closest('ms-grounding-sources, .grounding-sources, .avatar, .turn-footer')) continue;
+        const alt = (img.getAttribute('alt') || '').toLowerCase();
+        if (alt.includes('avatar') || alt.includes('profile')) continue;
+        return img;
+    }
+    return null;
+}
+
+function getAIStudioContentRootText(turnContainer) {
+    const contentEl = turnContainer.querySelector('.turn-content, .model-prompt-container');
+    return (contentEl ? contentEl.innerText : turnContainer.innerText || '').trim();
+}
+
+function extractFormattedTextFromClone(clonedElement) {
+    const tempWrapper = document.createElement('div');
+    tempWrapper.setAttribute('data-gemini-copy-temp', 'true');
+    tempWrapper.style.cssText = 'position: fixed; left: -99999px; top: -99999px; width: 1000px; opacity: 0; pointer-events: none; z-index: -1;';
+    tempWrapper.appendChild(clonedElement);
+    document.body.appendChild(tempWrapper);
+    try {
+        return (clonedElement.innerText || clonedElement.textContent || '').trim();
+    } finally {
+        tempWrapper.remove();
+    }
+}
+
+function extractAIStudioResponseText(turnContainer) {
+    let targetElements = [];
+    const primaryContent = turnContainer.querySelector('.turn-content, .model-prompt-container');
+
+    if (primaryContent) {
+        targetElements = [primaryContent];
+    } else {
+        const chunks = Array.from(turnContainer.querySelectorAll('ms-text-chunk, ms-cmark-node, .markdown'))
+            .filter(el => !el.closest('ms-thought-chunk, .thought-container, .thinking-container'));
+        if (chunks.length > 0) {
+            targetElements = chunks.filter(el => !chunks.some(other => other !== el && other.contains(el)));
+        } else {
+            targetElements = [turnContainer];
+        }
+    }
+
+    const parts = targetElements.map(element => {
+        const clonedElement = element.cloneNode(true);
+
+        clonedElement.querySelectorAll([
+            'ms-thought-chunk',
+            '.thought-container',
+            '.thinking-container',
+            'ms-grounding-sources',
+            '.grounding-sources',
+            '.turn-footer',
+            '.turn-actions',
+            '.actions-container',
+            '.custom-copy-button',
+            '.custom-copy-image-button',
+            'ms-chat-turn-options',
+            'mat-icon',
+            '.material-symbols-outlined',
+            '.material-symbols-rounded',
+            '.material-icons',
+            '.google-symbols',
+            'ms-code-block mat-expansion-panel-header',
+            'ms-code-block .code-block-header',
+            'ms-code-block footer',
+            'ms-code-block button',
+            '.model-run-time-pill',
+            '.token-count',
+            'button'
+        ].join(', ')).forEach(el => el.remove());
+
+        removeElementsWithClassContaining(clonedElement, 'code-block-decoration');
+        removeElementsWithClassContaining(clonedElement, 'mat-expansion-panel-header');
+        removeElementsWithClassContaining(clonedElement, 'author-label');
+        removeElementsWithClassContaining(clonedElement, 'timestamp');
+
+        const generatedLabel = clonedElement.querySelector('span.name');
+        if (generatedLabel && /^(Generated|generates)/i.test(generatedLabel.innerText || generatedLabel.textContent || '')) {
+            generatedLabel.remove();
+        }
+
+        return extractFormattedTextFromClone(clonedElement);
+    }).filter(Boolean);
+
+    return parts
+        .join('\n\n')
+        .replace(/IGNORE_WHEN_COPYING_START[\s\S]*?IGNORE_WHEN_COPYING_END/g, '')
+        .trim();
+}
+
+async function blobToPngBlob(blob) {
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return new Promise((resolve, reject) => {
+        canvas.toBlob(pngBlob => {
+            if (pngBlob) resolve(pngBlob);
+            else reject(new Error('Failed to convert image to PNG'));
+        }, 'image/png');
+    });
+}
+
+async function copyImageToClipboard(imageElement) {
+    const response = await fetch(imageElement.src);
+    const blob = await response.blob();
+    if (blob.type === 'image/png') {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        return;
+    }
+    try {
+        const pngBlob = await blobToPngBlob(blob);
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+    } catch {
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+    }
+}
+
+function insertButtonIntoFooter(footerInfo, button) {
+    const { footerContainer, anchor } = footerInfo;
+    if (anchor && anchor.parentElement) {
+        anchor.insertAdjacentElement('afterend', button);
+    } else {
+        footerContainer.appendChild(button);
+    }
+}
+
+function createAIStudioCopyButton(turnContainer) {
+    const footerInfo = findAIStudioFooterAndAnchor(turnContainer);
+    if (!footerInfo) {
         return;
     }
 
-    // Check if this is a response with an image
-    if (imageElement) {
-        // --- NEW LOGIC FOR IMAGE RESPONSE ---
-        // Create only the "Copy Image" button.
+    const { footerContainer } = footerInfo;
+    const imageElement = findAIStudioImage(turnContainer);
 
+    if (imageElement) {
         if (footerContainer.querySelector('.custom-copy-image-button')) {
-            return; // Button already exists
+            return;
         }
 
         const copyImageButton = document.createElement('button');
+        copyImageButton.type = 'button';
         copyImageButton.className = 'custom-copy-image-button';
         copyImageButton.textContent = 'Copy Image';
         copyImageButton.style.cssText = `
+            display: inline-flex; align-items: center; justify-content: center;
+            flex-shrink: 0; white-space: nowrap; height: 28px; line-height: 1;
             padding: 4px 12px; background-color: #34a853; color: white; border: none;
-            border-radius: 4px; cursor: pointer; font-size: 13px; margin-left: 8px;
+            border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 500;
+            font-family: "Google Sans Text", "Google Sans", Roboto, sans-serif;
+            margin-left: 8px; z-index: 1;
         `;
-        copyImageButton.addEventListener('mouseover', () => { copyImageButton.style.backgroundColor = '#2c8a42'; });
+        copyImageButton.addEventListener('mouseover', () => {
+            if (copyImageButton.textContent === 'Copy Image') {
+                copyImageButton.style.backgroundColor = '#2c8a42';
+            }
+        });
         copyImageButton.addEventListener('mouseout', () => {
-            if (copyImageButton.textContent === 'Copy Image') { copyImageButton.style.backgroundColor = '#34a853'; }
+            if (copyImageButton.textContent === 'Copy Image') {
+                copyImageButton.style.backgroundColor = '#34a853';
+            }
         });
         copyImageButton.addEventListener('click', async (event) => {
             event.stopPropagation();
+            event.preventDefault();
             copyImageButton.textContent = 'Copying...';
             try {
-                const response = await fetch(imageElement.src);
-                const blob = await response.blob();
-                await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+                const liveImage = findAIStudioImage(turnContainer) || imageElement;
+                await copyImageToClipboard(liveImage);
                 copyImageButton.textContent = 'Image Copied!';
                 setTimeout(() => {
                     copyImageButton.textContent = 'Copy Image';
@@ -201,43 +481,38 @@ function createAIStudioCopyButton(messageContainer) {
                 }, 2000);
             }
         });
-        footerContainer.appendChild(copyImageButton);
-
+        insertButtonIntoFooter(footerInfo, copyImageButton);
     } else {
-        // --- ORIGINAL LOGIC FOR TEXT-ONLY RESPONSE ---
         if (footerContainer.querySelector('.custom-copy-button')) {
             return;
         }
+
         const copyButton = document.createElement('button');
+        copyButton.type = 'button';
         copyButton.className = 'custom-copy-button';
         copyButton.textContent = 'Copy Response';
         copyButton.style.cssText = `
+            display: inline-flex; align-items: center; justify-content: center;
+            flex-shrink: 0; white-space: nowrap; height: 28px; line-height: 1;
             padding: 4px 12px; background-color: #1a73e8; color: white; border: none;
-            border-radius: 4px; cursor: pointer; font-size: 13px; margin-left: 8px;
+            border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 500;
+            font-family: "Google Sans Text", "Google Sans", Roboto, sans-serif;
+            margin-left: 8px; z-index: 1;
         `;
-        copyButton.addEventListener('mouseover', () => { copyButton.style.backgroundColor = '#1557b0'; });
+        copyButton.addEventListener('mouseover', () => {
+            if (copyButton.textContent === 'Copy Response') {
+                copyButton.style.backgroundColor = '#1557b0';
+            }
+        });
         copyButton.addEventListener('mouseout', () => {
-            if (copyButton.textContent === 'Copy Response') { copyButton.style.backgroundColor = '#1a73e8'; }
+            if (copyButton.textContent === 'Copy Response') {
+                copyButton.style.backgroundColor = '#1a73e8';
+            }
         });
         copyButton.addEventListener('click', (event) => {
             event.stopPropagation();
-            const responseElement = messageContainer.querySelector('.model-prompt-container');
-            let responseContent = '';
-            if (responseElement) {
-                const clonedElement = responseElement.cloneNode(true);
-
-                removeElementsWithClassContaining(clonedElement, 'code-block-decoration');
-                removeElementsWithClassContaining(clonedElement, 'mat-expansion-panel-header');
-                removeElementsWithClassContaining(clonedElement, 'author-label');
-                removeElementsWithClassContaining(clonedElement, 'timestamp');
-
-                const generatedLabel = clonedElement.querySelector('span.name');
-                if (generatedLabel && /^(Generated|generates)/i.test(generatedLabel.innerText)) {
-                    generatedLabel.remove();
-                }
-                responseContent = clonedElement.innerText;
-            }
-            responseContent = responseContent.replace(/IGNORE_WHEN_COPYING_START[\s\S]*?IGNORE_WHEN_COPYING_END/g, '').trim();
+            event.preventDefault();
+            const responseContent = extractAIStudioResponseText(turnContainer);
             navigator.clipboard.writeText(responseContent).then(() => {
                 copyButton.textContent = 'Copied!';
                 copyButton.style.backgroundColor = '#34a853';
@@ -255,13 +530,89 @@ function createAIStudioCopyButton(messageContainer) {
                 }, 2000);
             });
         });
-        footerContainer.appendChild(copyButton);
+        insertButtonIntoFooter(footerInfo, copyButton);
     }
 }
 
+function scheduleAIStudioButtonCheck(turnContainer) {
+    if (!turnContainer || !turnContainer.isConnected) return;
+    if (turnContainer.querySelector('.custom-copy-button, .custom-copy-image-button')) return;
 
-// Gemini-Specific Functions (Unchanged)
+    const state = aiStudioTurnStates.get(turnContainer);
+    if (!state) return;
+
+    const footerInfo = findAIStudioFooterAndAnchor(turnContainer);
+    if (!footerInfo) return;
+
+    const currentText = getAIStudioContentRootText(turnContainer);
+    state.lastText = currentText;
+
+    if (state.stabilityTimer) {
+        clearTimeout(state.stabilityTimer);
+    }
+
+    state.stabilityTimer = setTimeout(() => {
+        state.stabilityTimer = null;
+        if (!turnContainer.isConnected) return;
+        if (turnContainer.querySelector('.custom-copy-button, .custom-copy-image-button')) return;
+
+        const latestText = getAIStudioContentRootText(turnContainer);
+        if (latestText !== state.lastText) {
+            scheduleAIStudioButtonCheck(turnContainer);
+            return;
+        }
+        createAIStudioCopyButton(turnContainer);
+    }, 500);
+}
+
+function watchAIStudioTurn(turnContainer) {
+    if (!turnContainer || !isModelTurnElement(turnContainer)) return;
+
+    if (aiStudioTurnStates.has(turnContainer)) {
+        scheduleAIStudioButtonCheck(turnContainer);
+        return;
+    }
+
+    const observer = new MutationObserver(() => {
+        scheduleAIStudioButtonCheck(turnContainer);
+    });
+
+    aiStudioTurnStates.set(turnContainer, {
+        observer,
+        stabilityTimer: null,
+        lastText: ''
+    });
+
+    observer.observe(turnContainer, { childList: true, subtree: true, characterData: true });
+    scheduleAIStudioButtonCheck(turnContainer);
+}
+
+function scanAIStudioNode(root) {
+    if (!root || root.nodeType !== Node.ELEMENT_NODE) return;
+
+    const directTurn = getCanonicalAIStudioTurn(root);
+    if (directTurn) {
+        watchAIStudioTurn(directTurn);
+    }
+
+    const matches = root.querySelectorAll(AI_STUDIO_MODEL_TURN_SELECTOR + ', ' + AI_STUDIO_FEEDBACK_BUTTON_SELECTOR);
+    const seen = new Set();
+    matches.forEach(match => {
+        const turn = getCanonicalAIStudioTurn(match);
+        if (turn && !seen.has(turn)) {
+            seen.add(turn);
+            watchAIStudioTurn(turn);
+        }
+    });
+}
+
+// Gemini-Specific Functions
+const observedGeminiResponses = new WeakSet();
+
 function addGeminiCopyToResponse(responseElement) {
+    if (!responseElement || observedGeminiResponses.has(responseElement)) return;
+    observedGeminiResponses.add(responseElement);
+
     const observer = new MutationObserver(() => {
         ensureGeminiButtonIsPresent(responseElement);
     });
@@ -286,6 +637,7 @@ function createGeminiCopyButton(responseElement, contentContainer) {
     buttonWrapper.className = 'gemini-custom-button-wrapper';
     buttonWrapper.style.cssText = 'margin-bottom: 8px; overflow: auto;';
     const copyButton = document.createElement('button');
+    copyButton.type = 'button';
     copyButton.textContent = 'Copy Response';
     copyButton.style.cssText = `
         box-sizing: border-box; font-family: "Google Sans Text", "Helvetica Neue", sans-serif;
@@ -293,9 +645,15 @@ function createGeminiCopyButton(responseElement, contentContainer) {
         background-color: #1a73e8; border: none; border-radius: 4px; padding: 4px 12px;
         margin-left: 8px; float: right; cursor: pointer;
     `;
-    copyButton.addEventListener('mouseover', () => { copyButton.style.backgroundColor = '#1557b0'; });
+    copyButton.addEventListener('mouseover', () => {
+        if (copyButton.textContent === 'Copy Response') {
+            copyButton.style.backgroundColor = '#1557b0';
+        }
+    });
     copyButton.addEventListener('mouseout', () => {
-        if (copyButton.textContent === 'Copy Response') { copyButton.style.backgroundColor = '#1a73e8'; }
+        if (copyButton.textContent === 'Copy Response') {
+            copyButton.style.backgroundColor = '#1a73e8';
+        }
     });
 
     copyButton.addEventListener('click', (event) => {
@@ -307,12 +665,12 @@ function createGeminiCopyButton(responseElement, contentContainer) {
             console.error("Copy Error: Could not find '.markdown' content element.");
             return;
         }
-        
+
         const clonedMarkdown = markdownElement.cloneNode(true);
         removeElementsWithClassContaining(clonedMarkdown, 'code-block-decoration');
         const codeBlockHeaders = clonedMarkdown.querySelectorAll('div.code-block-decoration');
         codeBlockHeaders.forEach(header => header.remove());
-        const textToCopy = clonedMarkdown.innerText;
+        const textToCopy = extractFormattedTextFromClone(clonedMarkdown);
 
         navigator.clipboard.writeText(textToCopy).then(() => {
             copyButton.textContent = 'Copied!';
@@ -336,45 +694,50 @@ function createGeminiCopyButton(responseElement, contentContainer) {
     contentContainer.prepend(buttonWrapper);
 }
 
-
-// --- UPDATED --- Unified Main Observer 
+// Unified Main Observer
 function observeMessages() {
     console.log("🚀 Initializing unified content script...");
     ensureStaticInputPlaceholder();
 
+    if (IS_AI_STUDIO) {
+        tryClickSkipButton(document.body);
+        scanAIStudioNode(document.body);
+    }
+
+    if (IS_GEMINI) {
+        document.querySelectorAll('model-response').forEach(addGeminiCopyToResponse);
+    }
+
     const mainBodyObserver = new MutationObserver((mutationsList) => {
-        ensureStaticInputPlaceholder();
+        if (IS_AI_STUDIO) {
+            ensureStaticInputPlaceholder();
+        }
+
         for (const mutation of mutationsList) {
-            if (mutation.type === 'childList') {
-                for (const node of mutation.addedNodes) {
-                    if (node.nodeType !== Node.ELEMENT_NODE) continue;
+            if (mutation.type !== 'childList') continue;
 
-                    // --- NEW, ROBUST LOGIC FOR SKIP BUTTON ---
-                    // Always check any new node to see if it contains the skip button.
+            for (const node of mutation.addedNodes) {
+                if (node.nodeType !== Node.ELEMENT_NODE) continue;
+                if (node.hasAttribute && node.hasAttribute('data-gemini-copy-temp')) continue;
+
+                if (IS_AI_STUDIO) {
                     tryClickSkipButton(node);
+                    scanAIStudioNode(node);
+                }
 
-                    //  AI Studio Copy Button Logic
-                    if (node.querySelector('.model-prompt-container') || node.closest('.model-prompt-container')) {
-                         node.querySelectorAll('.model-prompt-container').forEach(container => {
-                            if (container.parentElement) {
-                                waitForStableTextAndInsertCopyButton(container.parentElement);
-                            }
-                        });
+                if (IS_GEMINI) {
+                    if (node.matches('model-response')) {
+                        addGeminiCopyToResponse(node);
                     }
-
-                    //  Gemini Logic
-                    if (node.querySelector('model-response') || node.matches('model-response')) {
-                         const geminiResponses = node.querySelectorAll('model-response');
-                         geminiResponses.forEach(addGeminiCopyToResponse);
-                         if (node.matches('model-response')) {
-                            addGeminiCopyToResponse(node);
-                         }
+                    if (node.querySelector('model-response')) {
+                        node.querySelectorAll('model-response').forEach(addGeminiCopyToResponse);
                     }
                 }
             }
         }
     });
+
     mainBodyObserver.observe(document.body, { childList: true, subtree: true });
 }
 
-observeMessages();      
+observeMessages();
