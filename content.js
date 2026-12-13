@@ -141,6 +141,29 @@ function removeElementsWithClassContaining(container, classSubstring) {
     });
 }
 
+// Remove AI Studio Hallucinations Disclaimer
+function injectHideDisclaimerStyle() {
+    if (!IS_AI_STUDIO || document.getElementById('ai-studio-hide-disclaimer-style')) return;
+    const style = document.createElement('style');
+    style.id = 'ai-studio-hide-disclaimer-style';
+    style.textContent = `
+        ms-hallucinations-disclaimer,
+        .chat-hallucinations-disclaimer {
+            display: none !important;
+        }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+}
+
+function removeAIStudioDisclaimer(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return;
+    if (node.matches('ms-hallucinations-disclaimer, .chat-hallucinations-disclaimer')) {
+        node.remove();
+        return;
+    }
+    node.querySelectorAll('ms-hallucinations-disclaimer, .chat-hallucinations-disclaimer').forEach(el => el.remove());
+}
+
 // Auto Skip Button Function
 function tryClickSkipButton(node) {
     if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
@@ -158,49 +181,68 @@ function tryClickSkipButton(node) {
 // AI Studio Selectors & Helpers (supports both new and legacy AI Studio UI)
 const AI_STUDIO_MODEL_TURN_SELECTOR = [
     'ms-chat-turn',
-    '.chat-turn-container.model',
-    '[data-turn-role="Model"]',
-    '.model-prompt-container'
+    '.chat-turn-container.model'
 ].join(', ');
 
-const AI_STUDIO_BAD_RESPONSE_SELECTOR = [
-    'button[aria-label="Bad response"]',
-    'button[aria-label*="Bad response" i]',
-    'button[aria-label*="Dislike" i]',
-    'button[iconname="thumb_down"]',
-    'button[name="thumbs-down"]',
-    'ms-thumb-down-button button'
-].join(', ');
-
-const AI_STUDIO_FEEDBACK_BUTTON_SELECTOR = [
-    AI_STUDIO_BAD_RESPONSE_SELECTOR,
+const AI_STUDIO_THUMBS_BUTTON_SELECTOR = [
     'button[aria-label="Good response"]',
+    'button[aria-label="Bad response"]',
     'button[aria-label*="Good response" i]',
-    'button[aria-label*="Like" i]',
+    'button[aria-label*="Bad response" i]',
+    'button[aria-label*="Thumbs up" i]',
+    'button[aria-label*="Thumbs down" i]',
+    'button[aria-label="Like" i]',
+    'button[aria-label="Dislike" i]',
+    'button[aria-label="Like response" i]',
+    'button[aria-label="Dislike response" i]',
     'button[iconname="thumb_up"]',
+    'button[iconname="thumb_down"]',
     'button[name="thumbs-up"]',
+    'button[name="thumbs-down"]',
     'ms-thumb-up-button button',
-    'button.response-feedback-button',
-    'button[aria-label="More options"]',
-    'button[aria-label="Open options"]',
-    'button[aria-label*="Rerun" i]'
+    'ms-thumb-down-button button',
+    'button.response-feedback-button'
 ].join(', ');
 
-const AI_STUDIO_FOOTER_SELECTOR = [
-    'div.turn-footer',
-    '.turn-footer',
-    '.turn-actions',
-    '.actions-container',
-    '.response-actions',
-    '.model-turn-footer',
-    'ms-chat-turn-options'
-].join(', ');
+const THUMB_ICON_NAMES = new Set([
+    'thumb_up',
+    'thumb_down',
+    'thumb_up_off_alt',
+    'thumb_down_off_alt',
+    'thumb_up_alt',
+    'thumb_down_alt'
+]);
 
 const aiStudioTurnStates = new WeakMap();
 
+function isInsideCodeBlock(element) {
+    return Boolean(element && element.closest('ms-code-block, .code-block, pre, code'));
+}
+
+function isLikeOrDislikeButton(button) {
+    if (!button || button.nodeType !== Node.ELEMENT_NODE) return false;
+    if (button.disabled || button.hidden || button.getAttribute('aria-disabled') === 'true') return false;
+    if (isInsideCodeBlock(button)) return false;
+    if (button.closest('ms-thought-chunk, .thought-container, .thinking-container')) return false;
+
+    if (button.matches(AI_STUDIO_THUMBS_BUTTON_SELECTOR)) {
+        return true;
+    }
+
+    const icons = button.querySelectorAll('mat-icon, .material-symbols-outlined, .material-symbols-rounded, .material-icons, .google-symbols');
+    for (const icon of icons) {
+        const iconText = (icon.textContent || '').trim().toLowerCase();
+        if (THUMB_ICON_NAMES.has(iconText)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 function isUserTurnElement(element) {
     if (!element) return false;
-    if (element.matches('[data-turn-role="User"], .chat-turn-container.user, .user-prompt-container')) {
+    if (element.matches('.user-turn, [data-turn-role="User"], .chat-turn-container.user, .user-prompt-container')) {
         return true;
     }
     return Boolean(element.querySelector('[data-turn-role="User"], .chat-turn-container.user, .user-prompt-container'));
@@ -208,11 +250,11 @@ function isUserTurnElement(element) {
 
 function isModelTurnElement(element) {
     if (!element || isUserTurnElement(element)) return false;
-    if (element.matches('[data-turn-role="Model"], .chat-turn-container.model, .model-prompt-container')) {
+    if (element.matches('.agent-turn, [data-turn-role="Model"], .chat-turn-container.model, .model-prompt-container')) {
         return true;
     }
     return Boolean(element.querySelector(
-        '[data-turn-role="Model"], .chat-turn-container.model, .model-prompt-container, ' + AI_STUDIO_BAD_RESPONSE_SELECTOR
+        '[data-turn-role="Model"], .chat-turn-container.model, .model-prompt-container'
     ));
 }
 
@@ -224,61 +266,39 @@ function getCanonicalAIStudioTurn(node) {
         return isModelTurnElement(chatTurn) ? chatTurn : null;
     }
 
-    const modelContainer = node.closest('.chat-turn-container.model, [data-turn-role="Model"]');
+    const modelContainer = node.closest('.chat-turn-container.model');
     if (modelContainer) {
-        return modelContainer;
-    }
-
-    const legacyContainer = node.closest('.model-prompt-container');
-    if (legacyContainer) {
-        return legacyContainer.parentElement || legacyContainer;
-    }
-
-    const feedbackButton = node.matches(AI_STUDIO_FEEDBACK_BUTTON_SELECTOR)
-        ? node
-        : node.querySelector(AI_STUDIO_FEEDBACK_BUTTON_SELECTOR);
-    if (feedbackButton) {
-        const fallbackTurn = feedbackButton.closest('ms-chat-turn, .chat-turn-container, [data-turn-role], [class*="chat-turn"]');
-        if (fallbackTurn && !isUserTurnElement(fallbackTurn)) {
-            return fallbackTurn;
-        }
+        return isUserTurnElement(modelContainer) ? null : modelContainer;
     }
 
     return null;
 }
 
-function findAIStudioFooterAndAnchor(turnContainer) {
-    const feedbackButton =
-        turnContainer.querySelector(AI_STUDIO_BAD_RESPONSE_SELECTOR) ||
-        turnContainer.querySelector(AI_STUDIO_FEEDBACK_BUTTON_SELECTOR);
+function findAIStudioFeedbackActionBar(turnContainer) {
+    if (!turnContainer || !isModelTurnElement(turnContainer)) return null;
 
-    let footerContainer = turnContainer.querySelector(AI_STUDIO_FOOTER_SELECTOR);
-
-    if (!footerContainer && feedbackButton) {
-        footerContainer = feedbackButton.closest(
-            '.turn-footer, .turn-actions, .actions-container, .actions, [class*="footer"], [class*="action"], [class*="toolbar"]'
-        ) || feedbackButton.parentElement;
+    const buttons = turnContainer.querySelectorAll('button');
+    let feedbackButton = null;
+    for (const btn of buttons) {
+        if (isLikeOrDislikeButton(btn)) {
+            feedbackButton = btn;
+            break;
+        }
     }
 
-    if (!footerContainer) {
+    if (!feedbackButton) {
         return null;
     }
 
-    // If a feedback button lives inside the footer, find its direct sibling anchor so our button sits right next to Like/Dislike
-    let anchor = null;
-    if (feedbackButton && footerContainer.contains(feedbackButton)) {
-        let current = feedbackButton;
-        while (
-            current.parentElement &&
-            current.parentElement !== footerContainer &&
-            current.parentElement.children.length === 1
-        ) {
-            current = current.parentElement;
-        }
-        anchor = current;
+    const actionBar = feedbackButton.closest(
+        'div.turn-action-strip, .turn-action-strip, [role="toolbar"][aria-label*="Response actions" i], div.turn-footer, .turn-footer, .turn-actions, .response-actions, .model-turn-footer'
+    ) || feedbackButton.closest('[role="toolbar"]') || feedbackButton.parentElement;
+
+    if (!actionBar || actionBar === turnContainer || isInsideCodeBlock(actionBar) || !actionBar.parentElement) {
+        return null;
     }
 
-    return { footerContainer, anchor };
+    return actionBar;
 }
 
 function findAIStudioImage(turnContainer) {
@@ -294,7 +314,7 @@ function findAIStudioImage(turnContainer) {
     ].join(', '));
 
     for (const img of candidates) {
-        if (img.closest('ms-grounding-sources, .grounding-sources, .avatar, .turn-footer')) continue;
+        if (img.closest('ms-grounding-sources, .grounding-sources, .avatar, .turn-footer, .turn-action-strip')) continue;
         const alt = (img.getAttribute('alt') || '').toLowerCase();
         if (alt.includes('avatar') || alt.includes('profile')) continue;
         return img;
@@ -305,6 +325,18 @@ function findAIStudioImage(turnContainer) {
 function getAIStudioContentRootText(turnContainer) {
     const contentEl = turnContainer.querySelector('.turn-content, .model-prompt-container');
     return (contentEl ? contentEl.innerText : turnContainer.innerText || '').trim();
+}
+
+function hasAIStudioTurnContent(turnContainer) {
+    return Boolean(getAIStudioContentRootText(turnContainer) || findAIStudioImage(turnContainer));
+}
+
+function isAIStudioTurnReady(turnContainer) {
+    if (!turnContainer || !turnContainer.isConnected) return false;
+    if (!isModelTurnElement(turnContainer)) return false;
+    if (!findAIStudioFeedbackActionBar(turnContainer)) return false;
+    if (!hasAIStudioTurnContent(turnContainer)) return false;
+    return true;
 }
 
 function extractFormattedTextFromClone(clonedElement) {
@@ -345,9 +377,11 @@ function extractAIStudioResponseText(turnContainer) {
             '.thinking-container',
             'ms-grounding-sources',
             '.grounding-sources',
+            '.turn-action-strip',
             '.turn-footer',
             '.turn-actions',
             '.actions-container',
+            '.custom-copy-button-row',
             '.custom-copy-button',
             '.custom-copy-image-button',
             'ms-chat-turn-options',
@@ -415,29 +449,33 @@ async function copyImageToClipboard(imageElement) {
     }
 }
 
-function insertButtonIntoFooter(footerInfo, button) {
-    const { footerContainer, anchor } = footerInfo;
-    if (anchor && anchor.parentElement) {
-        anchor.insertAdjacentElement('afterend', button);
-    } else {
-        footerContainer.appendChild(button);
-    }
+function insertButtonBelowActionBar(actionBar, button) {
+    const buttonRow = document.createElement('div');
+    buttonRow.className = 'custom-copy-button-row';
+    buttonRow.style.cssText = `
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        width: 100%;
+        margin-top: 6px;
+    `;
+    buttonRow.appendChild(button);
+    actionBar.insertAdjacentElement('afterend', buttonRow);
 }
 
 function createAIStudioCopyButton(turnContainer) {
-    const footerInfo = findAIStudioFooterAndAnchor(turnContainer);
-    if (!footerInfo) {
+    if (turnContainer.querySelector('.custom-copy-button-row, .custom-copy-button, .custom-copy-image-button')) {
         return;
     }
 
-    const { footerContainer } = footerInfo;
+    const actionBar = findAIStudioFeedbackActionBar(turnContainer);
+    if (!actionBar) {
+        return;
+    }
+
     const imageElement = findAIStudioImage(turnContainer);
 
     if (imageElement) {
-        if (footerContainer.querySelector('.custom-copy-image-button')) {
-            return;
-        }
-
         const copyImageButton = document.createElement('button');
         copyImageButton.type = 'button';
         copyImageButton.className = 'custom-copy-image-button';
@@ -448,7 +486,7 @@ function createAIStudioCopyButton(turnContainer) {
             padding: 4px 12px; background-color: #34a853; color: white; border: none;
             border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 500;
             font-family: "Google Sans Text", "Google Sans", Roboto, sans-serif;
-            margin-left: 8px; z-index: 1;
+            margin: 0; z-index: 1;
         `;
         copyImageButton.addEventListener('mouseover', () => {
             if (copyImageButton.textContent === 'Copy Image') {
@@ -481,12 +519,8 @@ function createAIStudioCopyButton(turnContainer) {
                 }, 2000);
             }
         });
-        insertButtonIntoFooter(footerInfo, copyImageButton);
+        insertButtonBelowActionBar(actionBar, copyImageButton);
     } else {
-        if (footerContainer.querySelector('.custom-copy-button')) {
-            return;
-        }
-
         const copyButton = document.createElement('button');
         copyButton.type = 'button';
         copyButton.className = 'custom-copy-button';
@@ -497,7 +531,7 @@ function createAIStudioCopyButton(turnContainer) {
             padding: 4px 12px; background-color: #1a73e8; color: white; border: none;
             border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 500;
             font-family: "Google Sans Text", "Google Sans", Roboto, sans-serif;
-            margin-left: 8px; z-index: 1;
+            margin: 0; z-index: 1;
         `;
         copyButton.addEventListener('mouseover', () => {
             if (copyButton.textContent === 'Copy Response') {
@@ -530,19 +564,34 @@ function createAIStudioCopyButton(turnContainer) {
                 }, 2000);
             });
         });
-        insertButtonIntoFooter(footerInfo, copyButton);
+        insertButtonBelowActionBar(actionBar, copyButton);
     }
 }
 
 function scheduleAIStudioButtonCheck(turnContainer) {
     if (!turnContainer || !turnContainer.isConnected) return;
-    if (turnContainer.querySelector('.custom-copy-button, .custom-copy-image-button')) return;
+
+    const existingRow = turnContainer.querySelector('.custom-copy-button-row');
+    if (existingRow) {
+        const actionBar = findAIStudioFeedbackActionBar(turnContainer);
+        if (!actionBar) {
+            existingRow.remove();
+        } else if (actionBar.nextElementSibling !== existingRow) {
+            actionBar.insertAdjacentElement('afterend', existingRow);
+        }
+        return;
+    }
 
     const state = aiStudioTurnStates.get(turnContainer);
     if (!state) return;
 
-    const footerInfo = findAIStudioFooterAndAnchor(turnContainer);
-    if (!footerInfo) return;
+    if (!isAIStudioTurnReady(turnContainer)) {
+        if (state.stabilityTimer) {
+            clearTimeout(state.stabilityTimer);
+            state.stabilityTimer = null;
+        }
+        return;
+    }
 
     const currentText = getAIStudioContentRootText(turnContainer);
     state.lastText = currentText;
@@ -553,8 +602,8 @@ function scheduleAIStudioButtonCheck(turnContainer) {
 
     state.stabilityTimer = setTimeout(() => {
         state.stabilityTimer = null;
-        if (!turnContainer.isConnected) return;
-        if (turnContainer.querySelector('.custom-copy-button, .custom-copy-image-button')) return;
+        if (!isAIStudioTurnReady(turnContainer)) return;
+        if (turnContainer.querySelector('.custom-copy-button-row')) return;
 
         const latestText = getAIStudioContentRootText(turnContainer);
         if (latestText !== state.lastText) {
@@ -595,7 +644,7 @@ function scanAIStudioNode(root) {
         watchAIStudioTurn(directTurn);
     }
 
-    const matches = root.querySelectorAll(AI_STUDIO_MODEL_TURN_SELECTOR + ', ' + AI_STUDIO_FEEDBACK_BUTTON_SELECTOR);
+    const matches = root.querySelectorAll(AI_STUDIO_MODEL_TURN_SELECTOR);
     const seen = new Set();
     matches.forEach(match => {
         const turn = getCanonicalAIStudioTurn(match);
@@ -700,6 +749,8 @@ function observeMessages() {
     ensureStaticInputPlaceholder();
 
     if (IS_AI_STUDIO) {
+        injectHideDisclaimerStyle();
+        removeAIStudioDisclaimer(document.body);
         tryClickSkipButton(document.body);
         scanAIStudioNode(document.body);
     }
@@ -721,6 +772,8 @@ function observeMessages() {
                 if (node.hasAttribute && node.hasAttribute('data-gemini-copy-temp')) continue;
 
                 if (IS_AI_STUDIO) {
+                    removeAIStudioDisclaimer(node);
+                    if (!node.isConnected) continue;
                     tryClickSkipButton(node);
                     scanAIStudioNode(node);
                 }
