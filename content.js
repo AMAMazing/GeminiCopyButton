@@ -246,6 +246,35 @@ function isInsideCodeBlock(element) {
     return Boolean(element && element.closest('ms-code-block, .code-block, pre, code'));
 }
 
+function isElementHidden(element) {
+    if (!element || !element.isConnected) return true;
+    if (element.hidden || element.getAttribute('aria-hidden') === 'true') return true;
+    const style = window.getComputedStyle(element);
+    return style.display === 'none' || style.visibility === 'hidden';
+}
+
+function isAIStudioTurnGenerating(turnContainer) {
+    if (!turnContainer || !turnContainer.isConnected) return false;
+
+    const generatingHeaders = turnContainer.querySelectorAll(
+        '[data-test-id="generating-header"], .generating-header'
+    );
+    for (const header of generatingHeaders) {
+        if (!isElementHidden(header)) {
+            return true;
+        }
+    }
+
+    const generatingTitles = turnContainer.querySelectorAll('.generating-title');
+    for (const title of generatingTitles) {
+        if (!isElementHidden(title) && /generating/i.test(title.textContent || '')) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 function isLikeOrDislikeButton(button) {
     if (!button || button.nodeType !== Node.ELEMENT_NODE) return false;
     if (button.disabled || button.hidden || button.getAttribute('aria-disabled') === 'true') return false;
@@ -409,6 +438,7 @@ function hasAIStudioTurnContent(turnContainer) {
 function isAIStudioTurnReady(turnContainer) {
     if (!turnContainer || !turnContainer.isConnected) return false;
     if (!isModelTurnElement(turnContainer)) return false;
+    if (isAIStudioTurnGenerating(turnContainer)) return false;
     if (!findAIStudioFeedbackActionBar(turnContainer)) return false;
     if (!hasAIStudioTurnContent(turnContainer)) return false;
     return true;
@@ -610,6 +640,10 @@ function insertButtonBelowActionBar(actionBar, button) {
 }
 
 function createAIStudioCopyButton(turnContainer) {
+    if (isAIStudioTurnGenerating(turnContainer)) {
+        return;
+    }
+
     if (turnContainer.querySelector('.custom-copy-button-row, .custom-copy-button, .custom-copy-image-button')) {
         return;
     }
@@ -723,7 +757,7 @@ function ensurePendingAIStudioPoll() {
     pendingAIStudioPollTimer = setInterval(() => {
         const now = Date.now();
         for (const turn of Array.from(pendingAIStudioTurns)) {
-            if (!turn.isConnected || turn.querySelector('.custom-copy-button-row')) {
+            if (!turn.isConnected || (turn.querySelector('.custom-copy-button-row') && !isAIStudioTurnGenerating(turn))) {
                 pendingAIStudioTurns.delete(turn);
                 continue;
             }
@@ -732,7 +766,7 @@ function ensurePendingAIStudioPoll() {
                 pendingAIStudioTurns.delete(turn);
                 continue;
             }
-            if (now - state.lastActivityAt > 30000 && !isAIStudioTurnReady(turn)) {
+            if (now - state.lastActivityAt > 30000 && !isAIStudioTurnReady(turn) && !isAIStudioTurnGenerating(turn)) {
                 pendingAIStudioTurns.delete(turn);
                 continue;
             }
@@ -762,14 +796,16 @@ function scheduleAIStudioButtonCheck(turnContainer, markActivity = true) {
 
     const existingRow = turnContainer.querySelector('.custom-copy-button-row');
     if (existingRow) {
-        pendingAIStudioTurns.delete(turnContainer);
         const actionBar = findAIStudioFeedbackActionBar(turnContainer);
-        if (!actionBar) {
+        if (!actionBar || isAIStudioTurnGenerating(turnContainer)) {
             existingRow.remove();
-        } else if (actionBar.nextElementSibling !== existingRow) {
-            actionBar.insertAdjacentElement('afterend', existingRow);
+        } else {
+            pendingAIStudioTurns.delete(turnContainer);
+            if (actionBar.nextElementSibling !== existingRow) {
+                actionBar.insertAdjacentElement('afterend', existingRow);
+            }
+            return;
         }
-        return;
     }
 
     const state = aiStudioTurnStates.get(turnContainer);
@@ -850,6 +886,7 @@ function watchAIStudioTurn(turnContainer) {
             'aria-busy',
             'aria-expanded',
             'class',
+            'data-test-id',
             'data-turn-role'
         ]
     });
