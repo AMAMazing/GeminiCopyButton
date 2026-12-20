@@ -204,6 +204,19 @@ const AI_STUDIO_THUMBS_BUTTON_SELECTOR = [
     'button.response-feedback-button'
 ].join(', ');
 
+const AI_STUDIO_IGNORED_CONTENT_SELECTOR = [
+    'ms-thought-chunk',
+    '.thought-container',
+    '.thinking-container',
+    '.turn-footer',
+    '.turn-action-strip',
+    '.turn-actions',
+    '.response-actions',
+    '.model-turn-footer',
+    '.custom-copy-button-row',
+    'ms-chat-turn-options'
+].join(', ');
+
 const THUMB_ICON_NAMES = new Set([
     'thumb_up',
     'thumb_down',
@@ -214,6 +227,20 @@ const THUMB_ICON_NAMES = new Set([
 ]);
 
 const aiStudioTurnStates = new WeakMap();
+const pendingAIStudioTurns = new Set();
+let pendingAIStudioPollTimer = null;
+let aiStudioRescanTimer = null;
+
+function isOwnExtensionNode(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+    return Boolean(
+        node.hasAttribute('data-gemini-copy-temp') ||
+        node.classList.contains('custom-copy-button-row') ||
+        node.classList.contains('custom-copy-button') ||
+        node.classList.contains('custom-copy-image-button') ||
+        node.classList.contains('gemini-custom-button-wrapper')
+    );
+}
 
 function isInsideCodeBlock(element) {
     return Boolean(element && element.closest('ms-code-block, .code-block, pre, code'));
@@ -322,13 +349,61 @@ function findAIStudioImage(turnContainer) {
     return null;
 }
 
-function getAIStudioContentRootText(turnContainer) {
-    const contentEl = turnContainer.querySelector('.turn-content, .model-prompt-container');
-    return (contentEl ? contentEl.innerText : turnContainer.innerText || '').trim();
+function findAIStudioCodeBlock(turnContainer) {
+    const blocks = turnContainer.querySelectorAll('ms-code-block, .code-block, pre code, pre');
+    for (const block of blocks) {
+        if (block.closest(AI_STUDIO_IGNORED_CONTENT_SELECTOR)) continue;
+        return block;
+    }
+    return null;
+}
+
+function getAIStudioContentMetrics(turnContainer) {
+    const root = turnContainer.querySelector('.turn-content, .model-prompt-container') || turnContainer;
+    let totalLength = 0;
+    let tail = '';
+
+    const walker = document.createTreeWalker(
+        root,
+        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+        {
+            acceptNode(node) {
+                if (node.nodeType === Node.ELEMENT_NODE) {
+                    return node.matches(AI_STUDIO_IGNORED_CONTENT_SELECTOR)
+                        ? NodeFilter.FILTER_REJECT
+                        : NodeFilter.FILTER_SKIP;
+                }
+                return NodeFilter.FILTER_ACCEPT;
+            }
+        }
+    );
+
+    let current = walker.nextNode();
+    while (current) {
+        const chunk = (current.nodeValue || '').trim();
+        if (chunk) {
+            totalLength += chunk.length;
+            tail = (tail + chunk).slice(-120);
+        }
+        current = walker.nextNode();
+    }
+
+    return { totalLength, tail };
+}
+
+function getAIStudioContentSignature(turnContainer) {
+    const { totalLength, tail } = getAIStudioContentMetrics(turnContainer);
+    const hasCode = findAIStudioCodeBlock(turnContainer) ? '1' : '0';
+    const hasImage = findAIStudioImage(turnContainer) ? '1' : '0';
+    return `${totalLength}:${tail}|c:${hasCode}|i:${hasImage}`;
 }
 
 function hasAIStudioTurnContent(turnContainer) {
-    return Boolean(getAIStudioContentRootText(turnContainer) || findAIStudioImage(turnContainer));
+    if (findAIStudioCodeBlock(turnContainer) || findAIStudioImage(turnContainer)) {
+        return true;
+    }
+    const { totalLength } = getAIStudioContentMetrics(turnContainer);
+    return totalLength > 0;
 }
 
 function isAIStudioTurnReady(turnContainer) {
@@ -337,6 +412,48 @@ function isAIStudioTurnReady(turnContainer) {
     if (!findAIStudioFeedbackActionBar(turnContainer)) return false;
     if (!hasAIStudioTurnContent(turnContainer)) return false;
     return true;
+}
+
+function revealCollapsedCodeBlocksInClone(clonedElement) {
+    clonedElement.querySelectorAll('details').forEach(details => {
+        details.open = true;
+    });
+
+    clonedElement.querySelectorAll(
+        'ms-code-block, .code-block, .mat-expansion-panel, .mat-expansion-panel-content, .mat-expansion-panel-body, .code-block-content, pre, code'
+    ).forEach(el => {
+        if (el.hidden) {
+            el.hidden = false;
+        }
+        el.removeAttribute('aria-hidden');
+        if (el.classList && el.classList.contains('mat-expansion-panel')) {
+            el.classList.add('mat-expanded');
+        }
+        if (el.style) {
+            el.style.setProperty('visibility', 'visible', 'important');
+            el.style.setProperty('opacity', '1', 'important');
+            el.style.setProperty('content-visibility', 'visible', 'important');
+            if (el.matches('.mat-expansion-panel-content, .mat-expansion-panel-body, .code-block-content, pre')) {
+                el.style.setProperty('display', 'block', 'important');
+                el.style.setProperty('height', 'auto', 'important');
+                el.style.setProperty('max-height', 'none', 'important');
+                el.style.setProperty('overflow', 'visible', 'important');
+            }
+        }
+    });
+
+    clonedElement.querySelectorAll('ms-code-block *, .code-block *').forEach(el => {
+        if (el.hidden) {
+            el.hidden = false;
+        }
+        el.removeAttribute('aria-hidden');
+        if (el.style && el.style.visibility === 'hidden') {
+            el.style.setProperty('visibility', 'visible', 'important');
+        }
+        if (el.style && el.style.display === 'none') {
+            el.style.removeProperty('display');
+        }
+    });
 }
 
 function extractFormattedTextFromClone(clonedElement) {
@@ -359,7 +476,7 @@ function extractAIStudioResponseText(turnContainer) {
     if (primaryContent) {
         targetElements = [primaryContent];
     } else {
-        const chunks = Array.from(turnContainer.querySelectorAll('ms-text-chunk, ms-cmark-node, .markdown'))
+        const chunks = Array.from(turnContainer.querySelectorAll('ms-text-chunk, ms-cmark-node, .markdown, ms-code-block'))
             .filter(el => !el.closest('ms-thought-chunk, .thought-container, .thinking-container'));
         if (chunks.length > 0) {
             targetElements = chunks.filter(el => !chunks.some(other => other !== el && other.contains(el)));
@@ -409,6 +526,8 @@ function extractAIStudioResponseText(turnContainer) {
             generatedLabel.remove();
         }
 
+        revealCollapsedCodeBlocksInClone(clonedElement);
+
         return extractFormattedTextFromClone(clonedElement);
     }).filter(Boolean);
 
@@ -416,6 +535,33 @@ function extractAIStudioResponseText(turnContainer) {
         .join('\n\n')
         .replace(/IGNORE_WHEN_COPYING_START[\s\S]*?IGNORE_WHEN_COPYING_END/g, '')
         .trim();
+}
+
+async function extractAIStudioResponseTextWithLazyFallback(turnContainer) {
+    let responseContent = extractAIStudioResponseText(turnContainer);
+    if (responseContent) {
+        return responseContent;
+    }
+
+    // Fallback for lazily-rendered collapsed code blocks whose <code> is not in the DOM until expanded
+    const collapsedToggles = Array.from(turnContainer.querySelectorAll(
+        'ms-code-block mat-expansion-panel-header[aria-expanded="false"], ms-code-block button[aria-expanded="false"]'
+    )).filter(el => !el.closest('ms-thought-chunk, .thought-container, .thinking-container'));
+
+    if (collapsedToggles.length === 0) {
+        return responseContent;
+    }
+
+    collapsedToggles.forEach(toggle => toggle.click());
+    await new Promise(resolve => setTimeout(resolve, 60));
+    responseContent = extractAIStudioResponseText(turnContainer);
+    collapsedToggles.forEach(toggle => {
+        if (toggle.isConnected && toggle.getAttribute('aria-expanded') === 'true') {
+            toggle.click();
+        }
+    });
+
+    return responseContent;
 }
 
 async function blobToPngBlob(blob) {
@@ -543,18 +689,19 @@ function createAIStudioCopyButton(turnContainer) {
                 copyButton.style.backgroundColor = '#1a73e8';
             }
         });
-        copyButton.addEventListener('click', (event) => {
+        copyButton.addEventListener('click', async (event) => {
             event.stopPropagation();
             event.preventDefault();
-            const responseContent = extractAIStudioResponseText(turnContainer);
-            navigator.clipboard.writeText(responseContent).then(() => {
+            try {
+                const responseContent = await extractAIStudioResponseTextWithLazyFallback(turnContainer);
+                await navigator.clipboard.writeText(responseContent);
                 copyButton.textContent = 'Copied!';
                 copyButton.style.backgroundColor = '#34a853';
                 setTimeout(() => {
                     copyButton.textContent = 'Copy Response';
                     copyButton.style.backgroundColor = '#1a73e8';
                 }, 2000);
-            }).catch(err => {
+            } catch (err) {
                 console.error('Failed to copy:', err);
                 copyButton.textContent = 'Error!';
                 copyButton.style.backgroundColor = '#ea4335';
@@ -562,17 +709,60 @@ function createAIStudioCopyButton(turnContainer) {
                     copyButton.textContent = 'Copy Response';
                     copyButton.style.backgroundColor = '#1a73e8';
                 }, 2000);
-            });
+            }
         });
         insertButtonBelowActionBar(actionBar, copyButton);
     }
+
+    pendingAIStudioTurns.delete(turnContainer);
 }
 
-function scheduleAIStudioButtonCheck(turnContainer) {
-    if (!turnContainer || !turnContainer.isConnected) return;
+function ensurePendingAIStudioPoll() {
+    if (pendingAIStudioPollTimer || pendingAIStudioTurns.size === 0) return;
+
+    pendingAIStudioPollTimer = setInterval(() => {
+        const now = Date.now();
+        for (const turn of Array.from(pendingAIStudioTurns)) {
+            if (!turn.isConnected || turn.querySelector('.custom-copy-button-row')) {
+                pendingAIStudioTurns.delete(turn);
+                continue;
+            }
+            const state = aiStudioTurnStates.get(turn);
+            if (!state) {
+                pendingAIStudioTurns.delete(turn);
+                continue;
+            }
+            if (now - state.lastActivityAt > 30000 && !isAIStudioTurnReady(turn)) {
+                pendingAIStudioTurns.delete(turn);
+                continue;
+            }
+            scheduleAIStudioButtonCheck(turn, false);
+        }
+
+        if (pendingAIStudioTurns.size === 0 && pendingAIStudioPollTimer) {
+            clearInterval(pendingAIStudioPollTimer);
+            pendingAIStudioPollTimer = null;
+        }
+    }, 600);
+}
+
+function scheduleAIStudioRescan() {
+    if (aiStudioRescanTimer) return;
+    aiStudioRescanTimer = setTimeout(() => {
+        aiStudioRescanTimer = null;
+        scanAIStudioNode(document.body);
+    }, 250);
+}
+
+function scheduleAIStudioButtonCheck(turnContainer, markActivity = true) {
+    if (!turnContainer || !turnContainer.isConnected) {
+        pendingAIStudioTurns.delete(turnContainer);
+        return;
+    }
 
     const existingRow = turnContainer.querySelector('.custom-copy-button-row');
     if (existingRow) {
+        pendingAIStudioTurns.delete(turnContainer);
         const actionBar = findAIStudioFeedbackActionBar(turnContainer);
         if (!actionBar) {
             existingRow.remove();
@@ -585,6 +775,13 @@ function scheduleAIStudioButtonCheck(turnContainer) {
     const state = aiStudioTurnStates.get(turnContainer);
     if (!state) return;
 
+    if (markActivity) {
+        state.lastActivityAt = Date.now();
+    }
+
+    pendingAIStudioTurns.add(turnContainer);
+    ensurePendingAIStudioPoll();
+
     if (!isAIStudioTurnReady(turnContainer)) {
         if (state.stabilityTimer) {
             clearTimeout(state.stabilityTimer);
@@ -593,20 +790,27 @@ function scheduleAIStudioButtonCheck(turnContainer) {
         return;
     }
 
-    const currentText = getAIStudioContentRootText(turnContainer);
-    state.lastText = currentText;
+    const currentSignature = getAIStudioContentSignature(turnContainer);
+    const contentChanged = currentSignature !== state.lastSignature;
+    state.lastSignature = currentSignature;
 
     if (state.stabilityTimer) {
+        if (!contentChanged) {
+            return;
+        }
         clearTimeout(state.stabilityTimer);
     }
 
     state.stabilityTimer = setTimeout(() => {
         state.stabilityTimer = null;
         if (!isAIStudioTurnReady(turnContainer)) return;
-        if (turnContainer.querySelector('.custom-copy-button-row')) return;
+        if (turnContainer.querySelector('.custom-copy-button-row')) {
+            pendingAIStudioTurns.delete(turnContainer);
+            return;
+        }
 
-        const latestText = getAIStudioContentRootText(turnContainer);
-        if (latestText !== state.lastText) {
+        const latestSignature = getAIStudioContentSignature(turnContainer);
+        if (latestSignature !== state.lastSignature) {
             scheduleAIStudioButtonCheck(turnContainer);
             return;
         }
@@ -629,10 +833,26 @@ function watchAIStudioTurn(turnContainer) {
     aiStudioTurnStates.set(turnContainer, {
         observer,
         stabilityTimer: null,
-        lastText: ''
+        lastSignature: '',
+        lastActivityAt: Date.now()
     });
 
-    observer.observe(turnContainer, { childList: true, subtree: true, characterData: true });
+    observer.observe(turnContainer, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: [
+            'disabled',
+            'aria-disabled',
+            'hidden',
+            'aria-hidden',
+            'aria-busy',
+            'aria-expanded',
+            'class',
+            'data-turn-role'
+        ]
+    });
     scheduleAIStudioButtonCheck(turnContainer);
 }
 
@@ -764,14 +984,17 @@ function observeMessages() {
             ensureStaticInputPlaceholder();
         }
 
+        let shouldRescanAIStudio = false;
+
         for (const mutation of mutationsList) {
             if (mutation.type !== 'childList') continue;
 
             for (const node of mutation.addedNodes) {
                 if (node.nodeType !== Node.ELEMENT_NODE) continue;
-                if (node.hasAttribute && node.hasAttribute('data-gemini-copy-temp')) continue;
+                if (isOwnExtensionNode(node)) continue;
 
                 if (IS_AI_STUDIO) {
+                    shouldRescanAIStudio = true;
                     removeAIStudioDisclaimer(node);
                     if (!node.isConnected) continue;
                     tryClickSkipButton(node);
@@ -787,6 +1010,19 @@ function observeMessages() {
                     }
                 }
             }
+
+            if (IS_AI_STUDIO && !shouldRescanAIStudio) {
+                for (const node of mutation.removedNodes) {
+                    if (node.nodeType === Node.ELEMENT_NODE && !isOwnExtensionNode(node)) {
+                        shouldRescanAIStudio = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (IS_AI_STUDIO && shouldRescanAIStudio) {
+            scheduleAIStudioRescan();
         }
     });
 
